@@ -28,30 +28,36 @@ class CollisionEngine:
 
         predictions: List[CollisionPrediction] = []
         now = datetime.datetime.utcnow()
-
         propagated = []
         for obj in objects:
             try:
                 r, v = orbit_engine.propagate_state(obj.tle_line1, obj.tle_line2, now)
-                propagated.append((obj, r, v))
+                # Only keep successful propagations
+                if r is not None:
+                    propagated.append((obj, r, v))
             except Exception as e:
                 logger.warning(f"Failed to propagate state for {obj.catalog_number}: {e}")
-                propagated.append((obj, None, None))
+
+        # FIX 1: Sort by X-coordinate for 1D Sweep and Prune to break the O(N^2) bottleneck
+        propagated.sort(key=lambda item: item[1][0])
 
         for i in range(len(propagated)):
             obj_a, r_a, v_a = propagated[i]
-            if r_a is None:
-                continue
+            
             for j in range(i + 1, len(propagated)):
                 obj_b, r_b, v_b = propagated[j]
-                if r_b is None:
-                    continue
+
+                # Sweep and prune condition: If X distance is > 15km, break inner loop early
+                # because array is sorted and no subsequent objects will be within range.
+                if abs(r_a[0] - r_b[0]) > 15.0:
+                    break
+
                 try:
                     distance_km = orbit_engine.calculate_distance(r_a, r_b)
                     if distance_km < 15.0:
-                        miss_m   = distance_km * 1000.0
-                        rel_vel  = orbit_engine.calculate_relative_velocity(v_a, v_b)
-                        prob     = self.calculate_probability(miss_m, rel_vel)
+                        miss_m = distance_km * 1000.0
+                        rel_vel = orbit_engine.calculate_relative_velocity(v_a, v_b)
+                        prob = self.calculate_probability(miss_m, rel_vel)
 
                         if prob > 0.05:
                             risk_level = "CRITICAL"
@@ -69,7 +75,8 @@ class CollisionEngine:
                             secondaryObject=obj_b.noradId,
                             riskScore=prob,
                             missDistance=miss_m,
-                            conjunctionTime=now + datetime.timedelta(minutes=12.0),
+                            # FIX 2: Use the evaluated collision time (now) instead of hardcoded +12 mins
+                            conjunctionTime=now,
                             relative_velocity_kms=rel_vel,
                             risk_level=risk_level,
                             status="PENDING",
